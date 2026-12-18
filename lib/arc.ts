@@ -12,8 +12,8 @@ import { request as httpRequest } from 'node:http'
  * with the x-arc-database header; queries use the bare measurement name.
  */
 
-/** This demo's database in the shared industrial Arc (the plant demo uses "tep"). */
-export const ARC_DATABASE = 'steel'
+/** This demo's database in the shared industrial Arc (the plant demo uses "tep_v2"). */
+export const ARC_DATABASE = 'steel_2018'
 export const MEASUREMENT = 'energy'
 
 export function hasArc(): boolean {

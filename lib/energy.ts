@@ -55,13 +55,14 @@ function readYear(): Row[] {
  * Complete: skipped. Empty: written. Partial: reported, never patched, since
  * Arc doesn't upsert (a new database name would be the fix).
  */
+/**
+ * Rows in Arc. A measurement that doesn't exist yet answers with no rows, so an
+ * error here (a timeout, a busy Arc) is never "empty": it fails the load, which
+ * would otherwise write the year again (Arc doesn't upsert).
+ */
 async function count(): Promise<number> {
-  try {
-    const { rows } = await arcQuery(`SELECT count(*) AS n FROM ${MEASUREMENT}`)
-    return Number(rows[0]?.n ?? 0)
-  } catch {
-    return 0 // no measurement before the first write
-  }
+  const { rows } = await arcQuery(`SELECT count(*) AS n FROM ${MEASUREMENT}`, 40_000)
+  return Number(rows[0]?.n ?? 0)
 }
 
 export async function loadYear(): Promise<string> {
@@ -72,6 +73,7 @@ export async function loadYear(): Promise<string> {
     have = await count()
   }
   if (have === ROWS) return `present: ${have} rows`
+  if (have > ROWS) return `DUPLICATED: ${have} of ${ROWS} rows; not rewritten`
   if (have > 0) return `PARTIAL: ${have} of ${ROWS} rows; not rewritten`
   const lines = readYear().map((r) =>
     line(
