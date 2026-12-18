@@ -74,8 +74,8 @@ export async function arcWrite(lines: string[]): Promise<void> {
 export type ArcResult = { rows: Record<string, unknown>[]; ms: number }
 
 /** Runs SQL; answers rows as objects, and Arc's own execution time. */
-export async function arcQuery(sql: string): Promise<ArcResult> {
-  const r = await call('/api/v1/query', JSON.stringify({ sql }), 'application/json')
+export async function arcQuery(sql: string, timeoutMs = 10_000): Promise<ArcResult> {
+  const r = await call('/api/v1/query', JSON.stringify({ sql }), 'application/json', timeoutMs)
   let body: { success?: boolean; columns?: string[]; data?: unknown[][]; execution_time_ms?: number; error?: string; message?: string }
   try {
     body = JSON.parse(r.text)

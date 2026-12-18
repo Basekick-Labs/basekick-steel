@@ -1,16 +1,13 @@
 import { connection } from 'next/server'
 import { NowPanel } from '@/components/now-panel'
 import { Heatmap, Months } from '@/components/year'
-import { cursor, dayView, heatmap, months } from '@/lib/energy'
+import { cursor, dayView, yearViews } from '@/lib/energy'
 
 export default async function Page() {
   await connection()
   const c = cursor()
-  const [day, heat, month] = await Promise.all([
-    dayView(c).catch(() => null),
-    heatmap().catch(() => null),
-    months().catch(() => null),
-  ])
+  const day = await dayView(c).catch(() => null)
+  const { heat, months: month } = yearViews()
   return (
     <div className="relative">
       <div aria-hidden="true" className="sky-wash pointer-events-none absolute inset-x-0 top-0 h-80" />
@@ -33,7 +30,10 @@ export default async function Page() {
           {heat ? (
             <Heatmap data={heat.data} today={c.dayStart.toISOString().slice(0, 10)} ms={heat.ms} sql={heat.sql} />
           ) : (
-            <p className="card p-6 text-sm text-muted">The year can’t be read right now.</p>
+            <p className="card p-6 text-sm text-muted">
+              Arc is reading the whole year (35,040 rows across 8,760 hourly partitions); the heatmap and months appear here once
+              it has, then stay.
+            </p>
           )}
           {month && <Months data={month.data} ms={month.ms} sql={month.sql} />}
         </div>

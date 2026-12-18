@@ -6,7 +6,7 @@ type Day = {
   cursor: string
   dayStart: string
   today: { sql: string; ms: number; data: { t: string; kwh: number; pf: number; co2: number; load: string }[] }
-  typical: { sql: string; ms: number; data: { slot: string; kwh: number }[] }
+  typical: { sql: string; ms: number; data: { slot: string; kwh: number }[] } | null
 }
 
 const LOAD = {
@@ -46,28 +46,29 @@ export function NowPanel({ initial }: { initial: Day | null }) {
 
   const rows = day.today.data
   const last = rows.at(-1)
-  const typ = new Map(day.typical.data.map((x) => [x.slot, x.kwh]))
+  const typData = day.typical?.data ?? []
+  const typ = new Map(typData.map((x) => [x.slot, x.kwh]))
   const sum = rows.reduce((a, r) => a + r.kwh, 0)
   const typSoFar = rows.reduce((a, r) => a + (typ.get(hm(r.t)) ?? 0), 0)
-  const delta = typSoFar > 0 ? (sum / typSoFar - 1) * 100 : 0
+  const delta = typSoFar > 0 ? (sum / typSoFar - 1) * 100 : null
   const co2 = rows.reduce((a, r) => a + r.co2, 0)
   const peak = rows.reduce((a, r) => Math.max(a, r.kwh), 0) * 4
   const lowPf = rows.length ? rows.filter((r) => r.pf < 90).length / rows.length : 0
   const load = LOAD[last?.load ?? 'light'] ?? LOAD.light
 
   // The day's 96 slots: today's bars over the typical line.
-  const slots = day.typical.data.map((x) => x.slot)
+  const slots = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`)
   const byT = new Map(rows.map((r) => [hm(r.t), r]))
-  const top = Math.max(1, ...day.typical.data.map((x) => x.kwh), ...rows.map((r) => r.kwh)) * 1.1
+  const top = Math.max(1, ...typData.map((x) => x.kwh), ...rows.map((r) => r.kwh)) * 1.1
   const W = 960
   const H = 220
   const bw = W / 96
   const yOf = (v: number) => H - (v / top) * H
-  const typPath = slots.map((s, i) => `${i ? 'L' : 'M'}${(i + 0.5) * bw},${yOf(typ.get(s) ?? 0)}`).join('')
+  const typPath = typData.length ? slots.map((s, i) => `${i ? 'L' : 'M'}${(i + 0.5) * bw},${yOf(typ.get(s) ?? 0)}`).join('') : ''
 
   const tiles = [
     { k: 'Power now', v: last ? `${n0.format(last.kwh * 4)} kW` : '—', sub: last ? `${n2.format(last.kwh)} kWh in the last 15 min` : '' },
-    { k: 'Energy today', v: `${n0.format(sum)} kWh`, sub: `${delta >= 0 ? '+' : ''}${n1.format(delta)}% vs a typical ${dayFmt.format(new Date(day.dayStart)).split(',')[0]}` },
+    { k: 'Energy today', v: `${n0.format(sum)} kWh`, sub: delta === null ? 'typical day: Arc is still reading the year' : `${delta >= 0 ? '+' : ''}${n1.format(delta)}% vs a typical ${dayFmt.format(new Date(day.dayStart)).split(',')[0]}` },
     { k: 'Peak demand today', v: `${n0.format(peak)} kW`, sub: 'highest 15-minute average' },
     { k: 'CO₂ today', v: `${n2.format(co2)} t`, sub: 'as the plant reported it' },
     { k: 'Power factor now', v: last ? `${n1.format(last.pf)}%` : '—', sub: `${n0.format(lowPf * 100)}% of today below 90%`, warn: last ? last.pf < 90 : false },
@@ -118,7 +119,7 @@ export function NowPanel({ initial }: { initial: Day | null }) {
             const c = r.load === 'maximum' ? '#B4442F' : r.load === 'medium' ? '#D9822B' : '#487F48'
             return <rect key={s} x={i * bw + 1} width={bw - 2} y={yOf(r.kwh)} height={H - yOf(r.kwh)} rx="1.5" fill={c} opacity="0.85" />
           })}
-          <path d={typPath} fill="none" stroke="#0F271A" strokeWidth="1.6" strokeOpacity="0.7" />
+          {typPath && <path d={typPath} fill="none" stroke="#0F271A" strokeWidth="1.6" strokeOpacity="0.7" />}
           {[0, 6, 12, 18, 24].map((h) => (
             <text key={h} x={Math.min(W - 16, h * 4 * bw)} y={H + 16} className="fill-muted font-mono text-[11px]" textAnchor={h === 24 ? 'end' : h === 0 ? 'start' : 'middle'}>
               {String(h).padStart(2, '0')}:00
@@ -132,13 +133,12 @@ export function NowPanel({ initial }: { initial: Day | null }) {
         <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 text-sm font-medium text-ink">
           The queries behind today
           <span className="font-mono text-xs font-normal text-muted">
-            Arc: {day.today.ms} ms today · {day.typical.ms} ms typical day
+            Arc: {day.today.ms} ms today{day.typical ? ` · ${day.typical.ms} ms typical day (once, then cached)` : ''}
           </span>
         </summary>
         <pre className="mt-4 overflow-x-auto rounded-xl bg-[#0c1f15] p-4 font-mono text-xs leading-relaxed text-[#d7e6d8]">
           {day.today.sql}
-          {'\n\n'}
-          {day.typical.sql}
+          {day.typical ? `\n\n${day.typical.sql}` : ''}
         </pre>
       </details>
     </div>

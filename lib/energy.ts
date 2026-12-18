@@ -118,8 +118,13 @@ export type Q<T> = { sql: string; ms: number; data: T }
 
 const iso = (d: Date) => d.toISOString().replace('.000Z', 'Z')
 
-async function run<T>(sql: string, map: (rows: Record<string, unknown>[]) => T): Promise<Q<T>> {
-  const { rows, ms } = await arcQuery(sql)
+/** Year-wide reads touch every hourly partition: give them time, and log how long Arc took. */
+const YEAR_TIMEOUT_MS = 300_000
+
+async function run<T>(sql: string, map: (rows: Record<string, unknown>[]) => T, timeoutMs?: number): Promise<Q<T>> {
+  const started = Date.now()
+  const { rows, ms } = await arcQuery(sql, timeoutMs)
+  if (timeoutMs) console.log(`year query: Arc ${ms} ms, round trip ${Date.now() - started} ms, ${rows.length} rows`)
   return { sql, ms, data: map(rows) }
 }
 
@@ -152,6 +157,7 @@ export function typical(weekday: number) {
  WHERE dayofweek(time) = ${weekday}
  GROUP BY 1 ORDER BY 1`,
       (rows) => rows.map((r) => ({ slot: String(r.slot), kwh: Number(r.kwh) })),
+      YEAR_TIMEOUT_MS,
     )
     // Kept only when complete: a read during a load must not stick.
     p.then((q) => q.data.length !== 96 && typicalCache.delete(weekday)).catch(() => typicalCache.delete(weekday))
@@ -168,6 +174,7 @@ export function heatmap() {
   FROM ${MEASUREMENT}
  GROUP BY 1, 2`,
     (rows) => rows.map((r) => ({ day: String(r.day), hour: Number(r.hour), kwh: Number(r.kwh) })),
+    YEAR_TIMEOUT_MS,
   )
   heatCache.then((q) => q.data.length !== 8760 && (heatCache = null)).catch(() => (heatCache = null))
   return heatCache
@@ -194,25 +201,37 @@ export function months() {
         lowPf: Number(r.low_pf),
         maxShare: Number(r.max_share),
       })),
+    YEAR_TIMEOUT_MS,
   )
   monthCache.then((q) => q.data.length !== 12 && (monthCache = null)).catch(() => (monthCache = null))
   return monthCache
 }
 
 /** The day's view, cached per 15-minute interval: every visitor in that quarter hour shares it. */
-const dayViews = new Map<string, Promise<Awaited<ReturnType<typeof buildDay>>>>()
-async function buildDay(c: ReturnType<typeof cursor>) {
-  const [t, ty] = await Promise.all([today(c.dayStart, c.start), typical(c.weekday)])
-  return { cursor: iso(c.start), dayStart: iso(c.dayStart), today: t, typical: ty }
-}
-export function dayView(c = cursor()) {
+const dayViews = new Map<string, Promise<Q<{ t: string; kwh: number; pf: number; co2: number; load: string }[]>>>()
+const settled = new Map<number, Q<{ slot: string; kwh: number }[]>>()
+
+/** Today now; the typical day only once Arc has answered it (it's started in the background). */
+export async function dayView(c = cursor()) {
   const k = iso(c.start)
   let p = dayViews.get(k)
   if (!p) {
-    p = buildDay(c)
+    p = today(c.dayStart, c.start)
     p.catch(() => dayViews.delete(k))
     dayViews.set(k, p)
     if (dayViews.size > 8) dayViews.delete(dayViews.keys().next().value as string)
   }
-  return p
+  typical(c.weekday)
+    .then((q) => q.data.length === 96 && settled.set(c.weekday, q))
+    .catch(() => {})
+  return { cursor: k, dayStart: iso(c.dayStart), today: await p, typical: settled.get(c.weekday) ?? null }
+}
+
+/** The year views if Arc has answered them; each started once, in the background. */
+let heatDone: Q<{ day: string; hour: number; kwh: number }[]> | null = null
+let monthsDone: Q<{ month: number; mwh: number; co2: number; peakKw: number; lowPf: number; maxShare: number }[]> | null = null
+export function yearViews() {
+  if (!heatDone) heatmap().then((q) => q.data.length === 8760 && (heatDone = q)).catch(() => {})
+  if (!monthsDone) months().then((q) => q.data.length === 12 && (monthsDone = q)).catch(() => {})
+  return { heat: heatDone, months: monthsDone }
 }
