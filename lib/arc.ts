@@ -26,12 +26,12 @@ function caCert(): string | undefined {
   return ca
 }
 
-function call(path: string, body: string, contentType: string, timeoutMs = 10_000): Promise<{ status: number; text: string }> {
+function call(path: string, body: string, contentType: string, timeoutMs = 10_000, method = 'POST'): Promise<{ status: number; text: string }> {
   const base = new URL(process.env.ARC_URL!)
   const url = new URL(path, base)
   const tls = url.protocol === 'https:'
   const req = (tls ? httpsRequest : httpRequest)(url, {
-    method: 'POST',
+    method,
     headers: {
       Authorization: `Bearer ${process.env.ARC_TOKEN}`,
       'Content-Type': contentType,
@@ -113,4 +113,12 @@ export function line(
     })
     .join(',')
   return `${MEASUREMENT}${t} ${f} ${BigInt(atMs) * 1_000_000n}`
+}
+
+/**
+ * Arc's own admin API (compaction). The database's token is its instance's
+ * admin token on Basekick, so an app may run maintenance on its own Arc.
+ */
+export async function arcAdmin(method: 'GET' | 'POST', path: string, timeoutMs = 60_000): Promise<{ status: number; text: string }> {
+  return call(path, '', 'application/json', timeoutMs, method)
 }
