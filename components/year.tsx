@@ -1,5 +1,7 @@
 /** Server-rendered year views: the day × hour heatmap and the months. */
 
+import { HeatCanvas } from './heat-canvas'
+
 type Heat = { day: string; hour: number; kwh: number }[]
 type Month = { month: number; mwh: number; co2: number; peakKw: number; lowPf: number; maxShare: number }[]
 
@@ -11,11 +13,10 @@ export function Heatmap({ data, today, ms, sql }: { data: Heat; today: string; m
   for (let t = Date.UTC(2018, 0, 1); t < Date.UTC(2019, 0, 1); t += 86_400_000) days.push(new Date(t).toISOString().slice(0, 10))
   const v = new Map(data.map((d) => [`${d.day}|${d.hour}`, d.kwh]))
   const max = Math.max(1, ...data.map((d) => d.kwh))
-  const cw = 3
-  const ch = 9
-  const W = days.length * cw
-  const H = 24 * ch
   const ti = days.indexOf(today)
+  const cells = days
+    .map((d) => Array.from({ length: 24 }, (_, h) => Math.min(RAMP.length - 1, Math.floor(((v.get(`${d}|${h}`) ?? 0) / max) * RAMP.length))).join(''))
+    .join('')
   return (
     <section className="card p-5" aria-labelledby="heat">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -27,28 +28,25 @@ export function Heatmap({ data, today, ms, sql }: { data: Heat; today: string; m
         </p>
       </div>
       <div className="overflow-x-auto">
-        <svg viewBox={`0 0 ${W + 34} ${H + 20}`} className="w-full min-w-[720px]" role="img" aria-label="Energy by day and hour through 2018">
-          {[0, 6, 12, 18].map((h) => (
-            <text key={h} x="0" y={h * ch + 8} className="fill-muted font-mono text-[9px]">
-              {String(h).padStart(2, '0')}h
-            </text>
-          ))}
-          <g transform="translate(30 0)">
-            {days.map((d, i) =>
-              Array.from({ length: 24 }, (_, h) => {
-                const k = v.get(`${d}|${h}`) ?? 0
-                const c = RAMP[Math.min(RAMP.length - 1, Math.floor((k / max) * RAMP.length))]
-                return <rect key={`${d}${h}`} x={i * cw} y={h * ch} width={cw} height={ch} fill={c} />
-              }),
-            )}
-            {ti >= 0 && <rect x={ti * cw - 1} y={-1} width={cw + 2} height={H + 2} fill="none" stroke="#B4442F" strokeWidth="1.5" />}
-            {MONTHS.map((m, i) => (
-              <text key={m} x={days.indexOf(`2018-${String(i + 1).padStart(2, '0')}-01`) * cw} y={H + 14} className="fill-muted font-mono text-[10px]">
-                {m}
-              </text>
-            ))}
-          </g>
-        </svg>
+        <div className="flex min-w-[720px] gap-1">
+          <div className="flex w-7 shrink-0 flex-col justify-between pb-5 font-mono text-[9px] text-muted" aria-hidden>
+            <span>00h</span>
+            <span>06h</span>
+            <span>12h</span>
+            <span>18h</span>
+            <span>24h</span>
+          </div>
+          <div className="min-w-0 flex-1">
+            <HeatCanvas cells={cells} ramp={RAMP} today={ti} label="Energy by day and hour through 2018" />
+            <div className="relative mt-1 h-4 font-mono text-[10px] text-muted" aria-hidden>
+              {MONTHS.map((m, i) => (
+                <span key={m} className="absolute" style={{ left: `${(days.indexOf(`2018-${String(i + 1).padStart(2, '0')}-01`) / days.length) * 100}%` }}>
+                  {m}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
       <p className="mt-2 text-xs text-muted">
         Darker is more energy; the red outline is today. Read it: two shifts a day with a lunch dip and quiet nights, Saturdays at

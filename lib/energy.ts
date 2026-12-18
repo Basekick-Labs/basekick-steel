@@ -246,7 +246,8 @@ export async function dayView(c = cursor()) {
   let p = dayViews.get(k)
   if (!p) {
     p = today(c.dayStart, c.start)
-    p.catch(() => dayViews.delete(k))
+    // Not kept when it fails or comes back empty (Arc still flushing a load).
+    p.then((q) => q.data.length === 0 && dayViews.delete(k)).catch(() => dayViews.delete(k))
     dayViews.set(k, p)
     if (dayViews.size > 8) dayViews.delete(dayViews.keys().next().value as string)
   }
