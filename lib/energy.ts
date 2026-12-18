@@ -146,44 +146,35 @@ export function today(dayStart: Date, upTo: Date) {
   )
 }
 
-/** A typical day for this weekday: each 15-minute slot's average over the year. Never changes. */
-const typicalCache = new Map<number, Promise<Q<{ slot: string; kwh: number }[]>>>()
-export function typical(weekday: number) {
-  let p = typicalCache.get(weekday)
-  if (!p) {
-    p = run(
-      `SELECT strftime(time, '%H:%M') AS slot, avg(usage_kwh) AS kwh
+/**
+ * Typical days: each weekday's 15-minute slots averaged over the year, all
+ * seven in one scan (672 rows).
+ */
+type Typical = { dow: number; slot: string; kwh: number }[]
+function typicalAll() {
+  return run(
+    `SELECT dayofweek(time) AS dow, strftime(time, '%H:%M') AS slot, avg(usage_kwh) AS kwh
   FROM ${MEASUREMENT}
- WHERE dayofweek(time) = ${weekday}
- GROUP BY 1 ORDER BY 1`,
-      (rows) => rows.map((r) => ({ slot: String(r.slot), kwh: Number(r.kwh) })),
-      YEAR_TIMEOUT_MS,
-    )
-    // Kept only when complete: a read during a load must not stick.
-    p.then((q) => q.data.length !== 96 && typicalCache.delete(weekday)).catch(() => typicalCache.delete(weekday))
-    typicalCache.set(weekday, p)
-  }
-  return p
+ GROUP BY 1, 2`,
+    (rows): Typical => rows.map((r) => ({ dow: Number(r.dow), slot: String(r.slot), kwh: Number(r.kwh) })),
+    YEAR_TIMEOUT_MS,
+  )
 }
 
 /** The year as day × hour energy, for the heatmap. Never changes. */
-let heatCache: Promise<Q<{ day: string; hour: number; kwh: number }[]>> | null = null
-export function heatmap() {
-  heatCache ??= run(
+function heatmap() {
+  return run(
     `SELECT strftime(time, '%Y-%m-%d') AS day, hour(time) AS hour, sum(usage_kwh) AS kwh
   FROM ${MEASUREMENT}
  GROUP BY 1, 2`,
     (rows) => rows.map((r) => ({ day: String(r.day), hour: Number(r.hour), kwh: Number(r.kwh) })),
     YEAR_TIMEOUT_MS,
   )
-  heatCache.then((q) => q.data.length !== 8760 && (heatCache = null)).catch(() => (heatCache = null))
-  return heatCache
 }
 
 /** Each month: energy, CO₂, peak demand and the share of intervals below a 90% power factor. Never changes. */
-let monthCache: Promise<Q<{ month: number; mwh: number; co2: number; peakKw: number; lowPf: number; maxShare: number }[]>> | null = null
-export function months() {
-  monthCache ??= run(
+function months() {
+  return run(
     `SELECT month(time) AS month,
        sum(usage_kwh) / 1000 AS mwh,
        sum(co2_t) AS co2,
@@ -203,16 +194,52 @@ export function months() {
       })),
     YEAR_TIMEOUT_MS,
   )
-  monthCache.then((q) => q.data.length !== 12 && (monthCache = null)).catch(() => (monthCache = null))
-  return monthCache
 }
 
 /** The day's view, cached per 15-minute interval: every visitor in that quarter hour shares it. */
 const dayViews = new Map<string, Promise<Q<{ t: string; kwh: number; pf: number; co2: number; load: string }[]>>>()
-const settled = new Map<number, Q<{ slot: string; kwh: number }[]>>()
 
-/** Today now; the typical day only once Arc has answered it (it's started in the background). */
+// ---------- the year views: read one at a time, in the background, refreshed every 6 hours ----------
+
+type Year = {
+  typical: Q<Typical> | null
+  heat: Q<{ day: string; hour: number; kwh: number }[]> | null
+  months: Q<{ month: number; mwh: number; co2: number; peakKw: number; lowPf: number; maxShare: number }[]> | null
+  at: number
+}
+const year: Year = { typical: null, heat: null, months: null, at: 0 }
+let reading = false
+const REFRESH_MS = 6 * 3_600_000
+
+/**
+ * Reads the three year-wide views one after another, never at once: they scan
+ * every partition, and this Arc is shared with the plant demo. Kept only when
+ * complete; refreshed every 6 hours (Arc compacts its files overnight, so the
+ * same reads get faster).
+ */
+function refreshYear() {
+  if (reading || Date.now() - year.at < REFRESH_MS) return
+  reading = true
+  ;(async () => {
+    try {
+      const t = await typicalAll()
+      if (t.data.length === 7 * 96) year.typical = t
+      const m = await months()
+      if (m.data.length === 12) year.months = m
+      const h = await heatmap()
+      if (h.data.length === 8760) year.heat = h
+      if (year.typical && year.months && year.heat) year.at = Date.now()
+    } catch (err) {
+      console.error('year views:', (err as Error).message)
+    } finally {
+      reading = false
+    }
+  })()
+}
+
+/** Today now; the typical day once the year has been read. */
 export async function dayView(c = cursor()) {
+  refreshYear()
   const k = iso(c.start)
   let p = dayViews.get(k)
   if (!p) {
@@ -221,17 +248,13 @@ export async function dayView(c = cursor()) {
     dayViews.set(k, p)
     if (dayViews.size > 8) dayViews.delete(dayViews.keys().next().value as string)
   }
-  typical(c.weekday)
-    .then((q) => q.data.length === 96 && settled.set(c.weekday, q))
-    .catch(() => {})
-  return { cursor: k, dayStart: iso(c.dayStart), today: await p, typical: settled.get(c.weekday) ?? null }
+  const t = year.typical
+  const typical = t ? { sql: t.sql, ms: t.ms, data: t.data.filter((x) => x.dow === c.weekday).map((x) => ({ slot: x.slot, kwh: x.kwh })) } : null
+  return { cursor: k, dayStart: iso(c.dayStart), today: await p, typical }
 }
 
-/** The year views if Arc has answered them; each started once, in the background. */
-let heatDone: Q<{ day: string; hour: number; kwh: number }[]> | null = null
-let monthsDone: Q<{ month: number; mwh: number; co2: number; peakKw: number; lowPf: number; maxShare: number }[]> | null = null
+/** The year views if they've been read. */
 export function yearViews() {
-  if (!heatDone) heatmap().then((q) => q.data.length === 8760 && (heatDone = q)).catch(() => {})
-  if (!monthsDone) months().then((q) => q.data.length === 12 && (monthsDone = q)).catch(() => {})
-  return { heat: heatDone, months: monthsDone }
+  refreshYear()
+  return { heat: year.heat, months: year.months }
 }
