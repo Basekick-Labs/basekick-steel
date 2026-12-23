@@ -36,3 +36,7 @@ The task: `task create --app <app> --name load --schedule "0 3 * * *" --path /_b
 ## Credit
 
 Sathishkumar V E, Changsun Shin, Yongyun Cho, "Efficient energy consumption prediction model for a data analytic-enabled industry building in a smart city", *Building Research & Information* 49(1), 2021. Data via the UCI repository, CC BY 4.0. The CSV here is the same data, with times moved to the interval start and the columns renamed.
+
+## License
+
+The code is MIT-licensed: see [LICENSE](LICENSE). Bundled data, fonts and models keep their own licences, which ship next to them.
